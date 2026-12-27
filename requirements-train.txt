@@ -1,0 +1,7 @@
+# Only needed to retrain the crack model (python -m scripts.train_cracks)
+--extra-index-url https://download.pytorch.org/whl/cpu   # Also look here, for the smaller CPU-only PyTorch
+-r requirements.txt            # Everything the API needs, plus:
+torch                          # Trains the model
+torchvision                    # The pretrained MobileNet
+onnx                           # The ONNX file format
+onnxscript                     # Helps PyTorch save to ONNX
