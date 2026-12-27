@@ -2,6 +2,9 @@
 
 import numpy as np  # Fast maths on large arrays of points
 
+# --- Settings (metres) ------------------------------------------------------
+VOXEL_SIZE = 0.05  # Downsampling cube size: 5 cm
+
 
 # --- Design surfaces: evenly spaced check points on a box -----------------------
 
@@ -26,3 +29,20 @@ def surface_points(e, spacing):
     x, y = grid(x0, x1, y0, y1, spacing)  # Top face
     faces.append(np.column_stack([x, y, np.full_like(x, z1)]))
     return np.vstack(faces)  # One (N, 3) array
+
+
+# --- Step 1: Voxel downsampling ------------------------------------------------
+
+
+def voxel_downsample(points, size=VOXEL_SIZE):
+    """Shrink a scan: keep one average point per cube of the given size.
+
+    Each point gets its cube's integer coordinates; np.unique groups equal cubes and
+    np.add.at sums each group's points, all in NumPy with no Python loop.
+    Time: O(N log N) for N points (the sort inside np.unique).
+    """
+    cubes = (points // size).astype(np.int64)  # Which cube each point is in
+    _, group, counts = np.unique(cubes, axis=0, return_inverse=True, return_counts=True)
+    sums = np.zeros((len(counts), points.shape[1]))
+    np.add.at(sums, group.ravel(), points)  # Add each point to its cube's total
+    return sums / counts[:, None]  # One average per cube
