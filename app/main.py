@@ -4,14 +4,31 @@ Run:  python -m uvicorn app.main:app --reload
 Test: http://127.0.0.1:8000/docs
 """
 
-from fastapi import Depends, FastAPI, HTTPException
+import shutil
+from datetime import date
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    UploadFile,
+)
 from sqlalchemy.orm import Session
 
 from app.database import Base, SessionLocal, engine
-from app.models import Element, Project
+from app.models import Element, Project, Scan
+from app.processing import process_scan
 from app.schemas import DesignIn, ProjectCreate
 
 # --- Startup: runs once, when the server starts ---------------------------------
+
+UPLOADS = Path("uploads")  # Uploaded scans and photos are saved here
+UPLOADS.mkdir(exist_ok=True)
 
 Base.metadata.create_all(engine)  # Create any missing tables when the server starts
 
@@ -38,6 +55,14 @@ def find_project(db: Session, project_id: int) -> Project:
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
     return project
+
+
+def find_scan(db: Session, scan_id: int) -> Scan:
+    """Return the scan, or stop with 404 if it doesn't exist."""
+    scan = db.get(Scan, scan_id)
+    if scan is None:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    return scan
 
 
 # --- Health check ---------------------------------------------------------------
@@ -74,3 +99,50 @@ def upload_design(project_id: int, design: DesignIn, db: Session = Depends(get_d
         )  # One row per element
     db.commit()
     return {"project_id": project_id, "elements": len(design.elements)}
+
+
+# --- Scans: saved now, analysed in the background -------------------------------
+
+
+@app.post("/projects/{project_id}/scans", status_code=202)
+def upload_scan(
+    project_id: int,
+    background: BackgroundTasks,
+    captured_on: Annotated[date, Form()],
+    file: Annotated[UploadFile, File()],
+    db: Session = Depends(get_db),
+):
+    """Save an uploaded .ply scan and start comparing it with the design in the background."""
+    find_project(db, project_id)
+    if db.query(Element).filter(Element.project_id == project_id).count() == 0:
+        raise HTTPException(status_code=409, detail="Upload the project's design first")
+    if not file.filename.endswith(".ply"):
+        raise HTTPException(status_code=400, detail="Only .ply files are accepted")
+
+    scan = Scan(
+        project_id=project_id, captured_on=captured_on, file_path="", state="pending"
+    )
+    db.add(scan)
+    db.commit()
+    db.refresh(scan)  # Get the new scan's id
+
+    path = UPLOADS / f"scan_{scan.id}.ply"  # e.g. uploads/scan_3.ply
+    with path.open("wb") as out:
+        shutil.copyfileobj(file.file, out)  # Save the upload to disk
+    scan.file_path = str(path)
+    db.commit()
+
+    background.add_task(process_scan, scan.id)  # Runs after this response is sent
+    return {"id": scan.id, "state": scan.state}
+
+
+@app.get("/scans/{scan_id}")
+def read_scan(scan_id: int, db: Session = Depends(get_db)):
+    """Return a scan and its processing state: pending, processing, done or failed."""
+    scan = find_scan(db, scan_id)
+    return {
+        "id": scan.id,
+        "project_id": scan.project_id,
+        "captured_on": scan.captured_on,
+        "state": scan.state,
+    }

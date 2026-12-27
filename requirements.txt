@@ -5,3 +5,5 @@ psycopg[binary]>=3.2           # Connects to PostgreSQL
 python-dotenv>=1.0             # Reads settings from .env
 numpy>=2.0                     # Fast maths on scan points
 scipy>=1.14                    # The KD-tree
+onnxruntime>=1.20              # Runs the trained crack model
+opencv-python-headless>=4.10   # Reads and cuts up photos ("headless": no windows, for servers)
