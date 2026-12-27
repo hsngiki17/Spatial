@@ -9,6 +9,8 @@ from datetime import date
 from pathlib import Path
 from typing import Annotated
 
+import cv2  # Decode uploaded photos
+import numpy as np
 from fastapi import (
     BackgroundTasks,
     Depends,
@@ -21,14 +23,20 @@ from fastapi import (
 from sqlalchemy.orm import Session
 
 from app.database import Base, SessionLocal, engine
-from app.models import Element, Project, Scan
+from app.models import Element, Photo, Project, Scan
 from app.processing import process_scan
 from app.schemas import DesignIn, ProjectCreate
+from core.cracks import CrackDetector
 
 # --- Startup: runs once, when the server starts ---------------------------------
 
 UPLOADS = Path("uploads")  # Uploaded scans and photos are saved here
 UPLOADS.mkdir(exist_ok=True)
+
+CRACK_MODEL = Path("models/crack_model.onnx")
+detector = (
+    CrackDetector(CRACK_MODEL) if CRACK_MODEL.exists() else None
+)  # Loaded once, at startup
 
 Base.metadata.create_all(engine)  # Create any missing tables when the server starts
 
@@ -146,3 +154,38 @@ def read_scan(scan_id: int, db: Session = Depends(get_db)):
         "captured_on": scan.captured_on,
         "state": scan.state,
     }
+
+
+# --- Photos: checked for cracks straight away -----------------------------------
+
+
+@app.post("/elements/{element_id}/photos")
+def upload_photo(
+    element_id: int,
+    file: Annotated[UploadFile, File()],
+    is_360: Annotated[bool, Form()] = False,
+    db: Session = Depends(get_db),
+):
+    """Check a photo of an element (normal or 360°) for cracks and save the result."""
+    element = db.get(Element, element_id)
+    if element is None:
+        raise HTTPException(status_code=404, detail="Element not found")
+    if detector is None:
+        raise HTTPException(status_code=503, detail="Crack model not loaded")
+
+    data = file.file.read()  # The uploaded bytes
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise HTTPException(status_code=400, detail="Not a readable image")
+
+    result = detector.check(image, is_360=is_360)
+
+    photo = Photo(element_id=element_id, file_path="", is_360=is_360, **result)
+    db.add(photo)
+    db.commit()
+    db.refresh(photo)  # Get the new photo's id
+
+    photo.file_path = str(UPLOADS / f"photo_{photo.id}{Path(file.filename).suffix}")
+    Path(photo.file_path).write_bytes(data)  # Keep the original
+    db.commit()
+    return {"id": photo.id, "element": element.code, **result}
