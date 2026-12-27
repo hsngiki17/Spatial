@@ -1,53 +1,48 @@
 """Spatial monitoring backend: the API.
 
+Ingest: a project, its design, scans (processed in the background) and photos.
+Report: one summary per project.
+Ask:    plain-English questions, answered by an agent that calls the reports as tools.
+
 Run:  python -m uvicorn app.main:app --reload
 Test: http://127.0.0.1:8000/docs
 """
 
+import logging
 import shutil
 from datetime import date
 from pathlib import Path
 from typing import Annotated
 
-import cv2  # Decode uploaded photos
+import cv2                                  # Decode uploaded photos
 import numpy as np
-from fastapi import (
-    BackgroundTasks,
-    Depends,
-    FastAPI,
-    File,
-    Form,
-    HTTPException,
-    UploadFile,
-)
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
+from agent.agent import LLMUnavailable, ask, default_model
+from agent.tools import make_tools
 from app import reports
 from app.database import Base, SessionLocal, engine
 from app.models import Element, Photo, Project, Scan
 from app.processing import process_scan
-from app.schemas import DesignIn, ProjectCreate
+from app.schemas import AskIn, DesignIn, ProjectCreate
 from core.cracks import CrackDetector
 
 # --- Startup: runs once, when the server starts ---------------------------------
 
-UPLOADS = Path("uploads")  # Uploaded scans and photos are saved here
+UPLOADS = Path("uploads")          # Uploaded scans and photos are saved here
 UPLOADS.mkdir(exist_ok=True)
 
 CRACK_MODEL = Path("models/crack_model.onnx")
-detector = (
-    CrackDetector(CRACK_MODEL) if CRACK_MODEL.exists() else None
-)  # Loaded once, at startup
+detector = CrackDetector(CRACK_MODEL) if CRACK_MODEL.exists() else None   # Loaded once, at startup
+llm = default_model()              # The assistant's LLM, or None if no API key is set
 
-Base.metadata.create_all(engine)  # Create any missing tables when the server starts
+Base.metadata.create_all(engine)   # Create any missing tables when the server starts
 
-app = FastAPI(
-    title="Spatial Monitoring Backend"
-)  # Uvicorn finds this by name (app.main:app)
+app = FastAPI(title="Spatial Monitoring Backend")  # Uvicorn finds this by name (app.main:app)
 
 
 # --- Helpers shared by the endpoints --------------------------------------------
-
 
 def get_db():
     """Open a database session for one request, then close it."""
@@ -76,7 +71,6 @@ def find_scan(db: Session, scan_id: int) -> Scan:
 
 # --- Health check ---------------------------------------------------------------
 
-
 @app.get("/health")
 def health_check():
     """Check the backend is running."""
@@ -85,13 +79,12 @@ def health_check():
 
 # --- Projects and their design --------------------------------------------------
 
-
 @app.post("/projects")
 def create_project(project: ProjectCreate, db: Session = Depends(get_db)):
     """Save a project to the database. Invalid data is rejected with 422."""
     row = Project(name=project.name, location=project.location)
     db.add(row)
-    db.commit()  # Write it to disk
+    db.commit()      # Write it to disk
     db.refresh(row)  # Reload it to get the id the database assigned
     return {"id": row.id, "name": row.name, "location": row.location}
 
@@ -103,24 +96,17 @@ def upload_design(project_id: int, design: DesignIn, db: Session = Depends(get_d
     if db.query(Element).filter(Element.project_id == project_id).count() > 0:
         raise HTTPException(status_code=409, detail="This project already has a design")
     for element in design.elements:
-        db.add(
-            Element(project_id=project_id, **element.model_dump())
-        )  # One row per element
+        db.add(Element(project_id=project_id, **element.model_dump()))   # One row per element
     db.commit()
     return {"project_id": project_id, "elements": len(design.elements)}
 
 
 # --- Scans: saved now, analysed in the background -------------------------------
 
-
 @app.post("/projects/{project_id}/scans", status_code=202)
-def upload_scan(
-    project_id: int,
-    background: BackgroundTasks,
-    captured_on: Annotated[date, Form()],
-    file: Annotated[UploadFile, File()],
-    db: Session = Depends(get_db),
-):
+def upload_scan(project_id: int, background: BackgroundTasks,
+                captured_on: Annotated[date, Form()], file: Annotated[UploadFile, File()],
+                db: Session = Depends(get_db)):
     """Save an uploaded .ply scan and start comparing it with the design in the background."""
     find_project(db, project_id)
     if db.query(Element).filter(Element.project_id == project_id).count() == 0:
@@ -128,20 +114,18 @@ def upload_scan(
     if not file.filename.endswith(".ply"):
         raise HTTPException(status_code=400, detail="Only .ply files are accepted")
 
-    scan = Scan(
-        project_id=project_id, captured_on=captured_on, file_path="", state="pending"
-    )
+    scan = Scan(project_id=project_id, captured_on=captured_on, file_path="", state="pending")
     db.add(scan)
     db.commit()
-    db.refresh(scan)  # Get the new scan's id
+    db.refresh(scan)                                   # Get the new scan's id
 
-    path = UPLOADS / f"scan_{scan.id}.ply"  # e.g. uploads/scan_3.ply
+    path = UPLOADS / f"scan_{scan.id}.ply"             # e.g. uploads/scan_3.ply
     with path.open("wb") as out:
-        shutil.copyfileobj(file.file, out)  # Save the upload to disk
+        shutil.copyfileobj(file.file, out)             # Save the upload to disk
     scan.file_path = str(path)
     db.commit()
 
-    background.add_task(process_scan, scan.id)  # Runs after this response is sent
+    background.add_task(process_scan, scan.id)         # Runs after this response is sent
     return {"id": scan.id, "state": scan.state}
 
 
@@ -149,24 +133,15 @@ def upload_scan(
 def read_scan(scan_id: int, db: Session = Depends(get_db)):
     """Return a scan and its processing state: pending, processing, done or failed."""
     scan = find_scan(db, scan_id)
-    return {
-        "id": scan.id,
-        "project_id": scan.project_id,
-        "captured_on": scan.captured_on,
-        "state": scan.state,
-    }
+    return {"id": scan.id, "project_id": scan.project_id,
+            "captured_on": scan.captured_on, "state": scan.state}
 
 
 # --- Photos: checked for cracks straight away -----------------------------------
 
-
 @app.post("/elements/{element_id}/photos")
-def upload_photo(
-    element_id: int,
-    file: Annotated[UploadFile, File()],
-    is_360: Annotated[bool, Form()] = False,
-    db: Session = Depends(get_db),
-):
+def upload_photo(element_id: int, file: Annotated[UploadFile, File()],
+                 is_360: Annotated[bool, Form()] = False, db: Session = Depends(get_db)):
     """Check a photo of an element (normal or 360°) for cracks and save the result."""
     element = db.get(Element, element_id)
     if element is None:
@@ -174,7 +149,7 @@ def upload_photo(
     if detector is None:
         raise HTTPException(status_code=503, detail="Crack model not loaded")
 
-    data = file.file.read()  # The uploaded bytes
+    data = file.file.read()                                            # The uploaded bytes
     image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         raise HTTPException(status_code=400, detail="Not a readable image")
@@ -184,18 +159,30 @@ def upload_photo(
     photo = Photo(element_id=element_id, file_path="", is_360=is_360, **result)
     db.add(photo)
     db.commit()
-    db.refresh(photo)  # Get the new photo's id
+    db.refresh(photo)                                                  # Get the new photo's id
 
     photo.file_path = str(UPLOADS / f"photo_{photo.id}{Path(file.filename).suffix}")
-    Path(photo.file_path).write_bytes(data)  # Keep the original
+    Path(photo.file_path).write_bytes(data)                            # Keep the original
     db.commit()
     return {"id": photo.id, "element": element.code, **result}
 
 
-# --- Results: the summary report -----------------------------------------------
-
+# --- Results: the summary report and the assistant ------------------------------
 
 @app.get("/projects/{project_id}/summary")
 def read_summary(project_id: int, db: Session = Depends(get_db)):
     """One report: progress over time, every element's latest status and worst photo, and what needs attention."""
     return reports.summary(db, find_project(db, project_id))
+
+
+@app.post("/projects/{project_id}/ask")
+def ask_assistant(project_id: int, body: AskIn, db: Session = Depends(get_db)):
+    """Answer a question about the project. The answer lists every tool call it made, so it can be checked."""
+    project = find_project(db, project_id)
+    if llm is None:
+        raise HTTPException(status_code=503, detail="Assistant not configured: set GOOGLE_API_KEY (or LLM_MODEL)")
+    try:
+        return ask(body.question, llm, make_tools(db, project))
+    except LLMUnavailable as error:
+        logging.exception("The assistant's LLM failed")                # Full error in the server log
+        raise HTTPException(status_code=503, detail="The assistant's LLM is busy or unreachable, try again later") from error
