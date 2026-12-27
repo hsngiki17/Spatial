@@ -1,0 +1,8 @@
+.venv/
+data/
+uploads/
+.git/
+__pycache__/
+.pytest_cache/
+test_api.db
+.env
