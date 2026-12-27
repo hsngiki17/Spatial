@@ -10,6 +10,18 @@ NEAR = 0.10  # A check point is "covered" if a scan point lies within 10 cm
 TOLERANCE = 0.02  # Largest allowed average deviation: 2 cm
 BUILT = 0.80  # Coverage needed to count as built (80%)
 STARTED = 0.20  # Coverage needed to count as started (20%)
+ALIGN_SAMPLE = (
+    5000  # Points used to fit the alignment (the move is then applied to all)
+)
+ALIGN_KEEP = 0.80  # Align on the closest 80% of matches, so misplaced or unbuilt parts don't pull it
+ALIGN_STARTS = (
+    -0.4,
+    -0.2,
+    0.0,
+    0.2,
+    0.4,
+)  # Starting shifts tried along x and y: 5 x 5 = 25 starts
+START_SAMPLE = 1000  # Points used to compare the starts (the best one is then refined on ALIGN_SAMPLE)
 
 
 # --- Design surfaces: evenly spaced check points on a box -----------------------
@@ -52,6 +64,114 @@ def voxel_downsample(points, size=VOXEL_SIZE):
     sums = np.zeros((len(counts), points.shape[1]))
     np.add.at(sums, group.ravel(), points)  # Add each point to its cube's total
     return sums / counts[:, None]  # One average per cube
+
+
+# --- Step 1b: Alignment (ICP) --------------------------------------------------
+
+
+def closest_on_box(points, e):
+    """For each point: the closest point on element e's box surface, and that surface's outward normal."""
+    low = np.array([e["x"], e["y"], e["z"]])
+    high = low + np.array([e["width"], e["depth"], e["height"]])
+    closest = np.clip(points, low, high)  # Correct for points outside
+    gaps = np.concatenate(
+        [points - low, high - points], axis=1
+    )  # Distance to each of the 6 faces
+    face = gaps.argmin(axis=1)  # Nearest face: 0-2 low side, 3-5 high
+    axis = face % 3
+    normal = np.zeros_like(points)
+    normal[np.arange(len(points)), axis] = np.where(face < 3, -1.0, 1.0)
+    inside = np.all((points >= low) & (points <= high), axis=1)
+    rows = np.flatnonzero(inside)  # Inside: push out to the nearest face
+    closest[rows, axis[rows]] = np.where(
+        face[rows] < 3, low[axis[rows]], high[axis[rows]]
+    )
+    out = ~inside  # Outside: normal points at the point
+    offset = points[out] - closest[out]
+    normal[out] = offset / np.linalg.norm(offset, axis=1, keepdims=True)
+    return closest, normal
+
+
+def icp(p, design, iterations=50, stop=1e-6):
+    """Fit points to the design with point-to-plane ICP (Iterative Closest Point), from where they are now.
+
+    Repeat: match each point to the closest point on its nearest element's surface, keep the
+    closest 80% of matches (so misplaced or unbuilt parts don't pull the scan), and solve for the
+    small turn and shift that best close the gaps along each surface's normal. Stop when the move is tiny.
+
+    Only a turn about the vertical axis is allowed: survey scanners level themselves, so the
+    unknowns are the heading and the x, y, z offsets. Returns the rotation, the shift, and the
+    average gap of the kept matches (smaller = better fit).
+    """
+    total_r, total_t = np.eye(3), np.zeros(3)
+    for _ in range(iterations):
+        owner, _ = assign_points(p, design)  # Each point's nearest element
+        target, normal = np.empty_like(p), np.empty_like(p)
+        for i, e in enumerate(design):
+            mine = owner == i
+            if mine.any():  # Match them to its closest surface
+                target[mine], normal[mine] = closest_on_box(p[mine], e)
+        gap = np.einsum(
+            "ij,ij->i", normal, p - target
+        )  # Signed distance to the surface
+        keep = np.abs(gap) <= np.quantile(
+            np.abs(gap), ALIGN_KEEP
+        )  # Ignore the worst 20% of matches
+        # Linear least squares for a small turn a and shift t: n . (p + a * (-y, x, 0) + t - target) = 0
+        a_matrix = np.column_stack(
+            [normal[keep, 1] * p[keep, 0] - normal[keep, 0] * p[keep, 1], normal[keep]]
+        )
+        (turn, *shift), *_ = np.linalg.lstsq(a_matrix, -gap[keep], rcond=None)
+        r = np.array(
+            [
+                [np.cos(turn), -np.sin(turn), 0],
+                [np.sin(turn), np.cos(turn), 0],
+                [0, 0, 1],
+            ]
+        )
+        p = p @ r.T + shift  # Move the points
+        total_r, total_t = (
+            r @ total_r,
+            r @ total_t + shift,
+        )  # Add this move to the total
+        if abs(turn) < stop and np.linalg.norm(shift) < stop:  # Barely moved: done
+            break
+    _, distance = assign_points(p, design)
+    return (
+        total_r,
+        total_t,
+        float(np.sort(distance)[: int(np.ceil(ALIGN_KEEP * len(p)))].mean()),
+    )
+
+
+def align(points, design):
+    """Move a scan onto the design's coordinates: run ICP from several starting shifts, keep the best fit.
+
+    ICP alone can lock onto the wrong side of a wall: once a scan is off by more than half the
+    wall's thickness, the front's points are closer to the back. Starting from 25 nearby shifts
+    means at least one start is close enough. The starts are compared on 1,000 points; the best is
+    refined on 5,000, then applied to every point.
+    Returns the aligned points and the move: shift in mm, turn in degrees.
+    """
+    rng = np.random.default_rng(0)
+    sample = points[
+        rng.choice(len(points), min(ALIGN_SAMPLE, len(points)), replace=False)
+    ]
+    small = sample[:START_SAMPLE]
+    best = None
+    for dx in ALIGN_STARTS:
+        for dy in ALIGN_STARTS:
+            start = np.array([dx, dy, 0.0])
+            r, t, fit = icp(small + start, design)
+            if best is None or fit < best[0]:
+                best = (fit, r, r @ start + t)  # Fold the start into the move
+    _, r1, t1 = best
+    r2, t2, _ = icp(sample @ r1.T + t1, design)
+    r, t = r2 @ r1, r2 @ t1 + t2  # Best start, then refinement
+    return points @ r.T + t, {
+        "shift_mm": round(float(np.linalg.norm(t)) * 1000, 1),
+        "turn_degrees": round(float(np.degrees(np.arctan2(r[1, 0], r[0, 0]))), 2),
+    }
 
 
 # --- Step 2: Nearest-element assignment ----------------------------------------
@@ -117,13 +237,14 @@ def compare_scan(points, design):
     """Compare a scan with the design and return one result per element.
 
     1.  Downsample the scan.
+    1b. Align it to the design (ICP from several starts), since a scanner doesn't share the design's coordinates.
     2.  Give each scan point to its nearest element (time: O(N x E)).
     3a. Deviation: the average distance of an element's points from the design.
     3b. Coverage: the share of an element's check points with one of its scan points within NEAR.
     4.  A KD-tree finds those nearest points quickly.
     5.  Turn the two numbers into a status.
     """
-    points = voxel_downsample(points)
+    points, _ = align(voxel_downsample(points), design)
     owner, nearest = assign_points(
         points, design
     )  # Each point's nearest element, and how far
