@@ -1,4 +1,5 @@
 # Packages the API needs to run (used by Docker)
+fastapi[standard]>=0.115       # The API, plus the server that runs it
 sqlalchemy>=2.0                # Talks to the database from Python
 psycopg[binary]>=3.2           # Connects to PostgreSQL
 python-dotenv>=1.0             # Reads settings from .env
