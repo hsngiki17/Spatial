@@ -1,3 +1,4 @@
 # Everything needed to run the tests (used by GitHub Actions)
 -r requirements.txt            # Everything the API needs, plus:
 pytest>=8.0                    # Runs the tests
+matplotlib>=3.8                # Draws the picture in scripts/real_scan.py
