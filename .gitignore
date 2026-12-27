@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+.env
+data/
+.pytest_cache/
+uploads/
+test_api.db
+.vscode/
