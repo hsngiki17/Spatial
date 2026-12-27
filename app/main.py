@@ -22,6 +22,7 @@ from fastapi import (
 )
 from sqlalchemy.orm import Session
 
+from app import reports
 from app.database import Base, SessionLocal, engine
 from app.models import Element, Photo, Project, Scan
 from app.processing import process_scan
@@ -189,3 +190,12 @@ def upload_photo(
     Path(photo.file_path).write_bytes(data)  # Keep the original
     db.commit()
     return {"id": photo.id, "element": element.code, **result}
+
+
+# --- Results: the summary report -----------------------------------------------
+
+
+@app.get("/projects/{project_id}/summary")
+def read_summary(project_id: int, db: Session = Depends(get_db)):
+    """One report: progress over time, every element's latest status and worst photo, and what needs attention."""
+    return reports.summary(db, find_project(db, project_id))
