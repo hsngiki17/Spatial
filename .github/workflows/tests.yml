@@ -1,0 +1,37 @@
+# On every push and pull request: runs all tests, then starts the API with PostgreSQL and uses it.
+name: Tests                                        # The name shown on GitHub
+
+on:                                                # Run when:
+  push:
+    branches: [main]                               # - new code reaches main
+  pull_request:                                    # - a pull request is opened or updated
+
+jobs:                                              # Two jobs, at the same time on separate machines
+  tests:
+    runs-on: ubuntu-latest                         # A fresh Linux machine from GitHub
+    steps:                                         # Done in order; stops if one fails
+      - uses: actions/checkout@v5                  # Copy our code onto the machine
+      - uses: actions/setup-python@v6              # Install Python
+        with:
+          python-version: "3.14"
+          cache: pip                               # Reuse downloaded packages between runs
+      - run: pip install -r requirements-dev.txt   # Install the packages
+      - run: python -m pytest                      # Run all tests
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Start the API and PostgreSQL
+        run: docker compose up --build --detach --wait
+      - name: Wait until the API answers
+        run: curl --fail --retry 15 --retry-delay 2 --retry-all-errors http://localhost:8001/health
+      - name: Save a project in PostgreSQL
+        run: >-
+          curl --fail http://localhost:8001/projects
+          --json '{"name": "Tower A", "location": "Islamabad"}'
+      - name: Read it back
+        run: curl --fail http://localhost:8001/projects/1/summary
+      - name: Show the logs if a step failed
+        if: failure()
+        run: docker compose logs
