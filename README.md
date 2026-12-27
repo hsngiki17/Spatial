@@ -116,7 +116,7 @@ python -m scripts.run_evals        # the assistant's 13 test questions (needs GO
 
 **1.** ***What:*** Compare scans against the design.\
 ***Why:*** The design already says what should be where, so points only need matching to known elements. Recognising elements in a raw scan is much harder.\
-***How*** (`core/geometry.py`):
+***How*** (`core/geometry.py`, [see the steps](core/geometry_steps.png)):
 - *Voxel downsampling:* keeps one average point per **5 cm cube**, so later steps run faster without losing the shape.
 - *Nearest-element assignment:* gives each point to the **closest designed element**.
 - *Deviation:* the average distance of an element's points from its design, which shows whether it's in the **right place**.
@@ -151,7 +151,7 @@ python -m scripts.run_evals        # the assistant's 13 test questions (needs GO
 
 **4.** ***What:*** Fine-tune a small pretrained model for cracks, instead of training one from scratch or using a large vision model.\
 ***Why:*** It already understands images, so **4,000 examples** were enough. It's also fast, free to run, and photos stay on our server.\
-***How*** (`scripts/train_cracks.py`, `core/cracks.py`):
+***How*** (`scripts/train_cracks.py`, `core/cracks.py`, [see the steps](core/cracks_steps.png)):
 - *Fine-tuning:* MobileNetV3-Small stays frozen and only its **last layer** learns "crack" or "no crack".
 - *Tiling:* each photo is cut into **227 px squares**, so thin cracks aren't lost by shrinking it.
 - *ONNX:* the trained model runs **without PyTorch**, which keeps the server small.
