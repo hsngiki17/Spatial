@@ -14,7 +14,9 @@ from app.worker import MAX_ATTEMPTS, STUCK_AFTER, take_scan
 def db():
     """An open session with an empty queue."""
     with SessionLocal() as session:
-        session.query(Scan).filter(Scan.state.in_(["pending", "processing"])).update({"state": "done"})
+        session.query(Scan).filter(Scan.state.in_(["pending", "processing"])).update(
+            {"state": "done"}
+        )
         session.commit()
         yield session
 
@@ -24,7 +26,9 @@ def add_scan(db, **values):
     project = Project(name="Tower A", location="Islamabad")
     db.add(project)
     db.flush()
-    scan = Scan(project_id=project.id, captured_on=date(2026, 12, 1), file_path="", **values)
+    scan = Scan(
+        project_id=project.id, captured_on=date(2026, 12, 1), file_path="", **values
+    )
     db.add(scan)
     db.commit()
     return scan
@@ -42,8 +46,12 @@ def test_unfinished_upload_is_left_alone(db):
 
 def test_scan_of_a_stopped_worker_is_taken_again(db):
     now = datetime.now(timezone.utc)
-    add_scan(db, state="processing", attempts=1, started_at=now)          # Its worker is still busy
-    lost = add_scan(db, state="processing", attempts=1, started_at=now - 2 * STUCK_AFTER)
+    add_scan(
+        db, state="processing", attempts=1, started_at=now
+    )  # Its worker is still busy
+    lost = add_scan(
+        db, state="processing", attempts=1, started_at=now - 2 * STUCK_AFTER
+    )
     assert take_scan(db) == lost.id
     assert lost.attempts == 2
     assert take_scan(db) is None
