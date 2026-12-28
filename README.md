@@ -14,9 +14,11 @@ You can then ask questions such as *"Which elements are out of place?"*, and the
 > *Scope: a simplified version of a real site-monitoring system. It shows how these pieces fit together in one system:*
 > - *REST API (FastAPI): takes uploads and serves results*
 > - *PostgreSQL: stores projects, scans and element statuses*
+> - *Job queue and worker: analyse scans in the background*
 > - *Basic 3D point-cloud steps: compare scans with the design*
 > - *Small crack-detection model: trained and tested on public crack photos, not on real site photos*
 > - *LLM agent: answers questions from the stored results*
+> - *Docker on AWS: runs everything online, over HTTPS*
 >
 > *The limitations compared with real sites are listed under Design decisions.*
 
@@ -180,6 +182,16 @@ python -m scripts.run_evals        # the assistant's 13 test questions (needs GO
 - *Scan state:* pending → processing → **done** or **failed**, checked with `GET /scans/{id}`.
 
 ***Limitation:*** Workers look for new scans every 2 seconds, and need the same disk as the API. Thousands of jobs per second would need a dedicated queue, like Redis or SQS.
+
+**6.** ***What:*** Run everything on one small AWS server, with a single public entrance.\
+***Why:*** Anyone can open the demo, but strangers can't **change its data**, use up the assistant's free limit, or reach the database.\
+***How*** (`compose.prod.yaml`, `Caddyfile`):
+- *Reverse proxy:* only **Caddy** faces the internet. It handles HTTPS and passes requests to the API inside Docker.
+- *Secret key:* every request that changes data or asks the assistant needs the **`X-API-Key`** header.
+- *Secrets:* the key and the database password stay in `.env` **on the server**, never in Git. Without them, Docker refuses to start.
+- *Restarts:* every part starts again by itself after a **crash or a reboot**.
+
+***Limitation:*** One server, one shared key and no backups: if the server stops, so does the demo, and users can't be told apart. A real product needs user accounts and backups.
 
 ## Next
 
