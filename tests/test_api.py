@@ -107,3 +107,21 @@ def test_broken_scan_ends_as_failed():
                        files={"file": ("broken.ply", b"not a ply")}).json()
     work_once()
     assert client.get(f"/scans/{scan['id']}").json()["state"] == "failed"
+
+
+# --- The secret key -------------------------------------------------------------
+
+def test_changes_need_the_key_but_reading_does_not(monkeypatch):
+    project_id = create_project()
+    monkeypatch.setenv("API_KEY", "secret")
+    body = {"name": "Tower B", "location": "Lahore"}
+    assert client.post("/projects", json=body).status_code == 401
+    assert client.post("/projects", json=body, headers={"X-API-Key": "wrong"}).status_code == 401
+    assert client.post("/projects", json=body, headers={"X-API-Key": "secret"}).status_code == 200
+    assert client.get(f"/projects/{project_id}/summary").status_code == 200
+
+
+def test_every_change_is_behind_the_key(monkeypatch):
+    monkeypatch.setenv("API_KEY", "secret")
+    for path in ["/projects", "/projects/1/design", "/projects/1/scans", "/elements/1/photos", "/projects/1/ask"]:
+        assert client.post(path).status_code == 401, path

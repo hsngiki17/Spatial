@@ -1,4 +1,4 @@
-"""Spatial monitoring backend: the API.
+"""Spatial: the API.
 
 Ingest: a project, its design, scans (analysed by a separate worker, app/worker.py) and photos.
 Report: one summary per project.
@@ -9,6 +9,8 @@ Test: http://127.0.0.1:8000/docs
 """
 
 import logging
+import os
+import secrets
 import shutil
 from datetime import date
 from pathlib import Path
@@ -16,7 +18,8 @@ from typing import Annotated
 
 import cv2                                  # Decode uploaded photos
 import numpy as np
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Security, UploadFile
+from fastapi.security import APIKeyHeader
 from sqlalchemy.orm import Session
 
 from agent.agent import LLMUnavailable, ask, default_model
@@ -38,10 +41,20 @@ llm = default_model()              # The assistant's LLM, or None if no API key 
 
 Base.metadata.create_all(engine)   # Create any missing tables when the server starts
 
-app = FastAPI(title="Spatial Monitoring Backend")  # Uvicorn finds this by name (app.main:app)
+app = FastAPI(title="Spatial")  # Uvicorn finds this by name (app.main:app)
 
 
 # --- Helpers shared by the endpoints --------------------------------------------
+
+def check_key(key: str | None = Security(APIKeyHeader(name="X-API-Key", auto_error=False))):
+    """On a public server, stop with 401 unless the request has the secret key.
+
+    Without API_KEY in the environment (your own computer, tests), everything is open.
+    """
+    expected = os.environ.get("API_KEY")
+    if expected and not secrets.compare_digest((key or "").encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Missing or wrong X-API-Key")
+
 
 def get_db():
     """Open a database session for one request, then close it."""
@@ -78,7 +91,7 @@ def health_check():
 
 # --- Projects and their design --------------------------------------------------
 
-@app.post("/projects")
+@app.post("/projects", dependencies=[Depends(check_key)])
 def create_project(project: ProjectCreate, db: Session = Depends(get_db)):
     """Save a project to the database. Invalid data is rejected with 422."""
     row = Project(name=project.name, location=project.location)
@@ -88,7 +101,7 @@ def create_project(project: ProjectCreate, db: Session = Depends(get_db)):
     return {"id": row.id, "name": row.name, "location": row.location}
 
 
-@app.post("/projects/{project_id}/design")
+@app.post("/projects/{project_id}/design", dependencies=[Depends(check_key)])
 def upload_design(project_id: int, design: DesignIn, db: Session = Depends(get_db)):
     """Save a project's design: the elements that should be built."""
     find_project(db, project_id)
@@ -102,7 +115,7 @@ def upload_design(project_id: int, design: DesignIn, db: Session = Depends(get_d
 
 # --- Scans: saved now, analysed later by the worker -----------------------------
 
-@app.post("/projects/{project_id}/scans", status_code=202)
+@app.post("/projects/{project_id}/scans", status_code=202, dependencies=[Depends(check_key)])
 def upload_scan(project_id: int, captured_on: Annotated[date, Form()],
                 file: Annotated[UploadFile, File()], db: Session = Depends(get_db)):
     """Save an uploaded .ply scan and put it in the queue, to be compared with the design."""
@@ -136,7 +149,7 @@ def read_scan(scan_id: int, db: Session = Depends(get_db)):
 
 # --- Photos: checked for cracks straight away -----------------------------------
 
-@app.post("/elements/{element_id}/photos")
+@app.post("/elements/{element_id}/photos", dependencies=[Depends(check_key)])
 def upload_photo(element_id: int, file: Annotated[UploadFile, File()],
                  is_360: Annotated[bool, Form()] = False, db: Session = Depends(get_db)):
     """Check a photo of an element (normal or 360°) for cracks and save the result."""
@@ -172,7 +185,7 @@ def read_summary(project_id: int, db: Session = Depends(get_db)):
     return reports.summary(db, find_project(db, project_id))
 
 
-@app.post("/projects/{project_id}/ask")
+@app.post("/projects/{project_id}/ask", dependencies=[Depends(check_key)])
 def ask_assistant(project_id: int, body: AskIn, db: Session = Depends(get_db)):
     """Answer a question about the project. The answer lists every tool call it made, so it can be checked."""
     project = find_project(db, project_id)
