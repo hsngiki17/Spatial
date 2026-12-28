@@ -10,3 +10,4 @@ Path("test_api.db").unlink(missing_ok=True)              # Start from an empty t
 os.environ["DATABASE_URL"] = "sqlite:///./test_api.db"
 os.environ.pop("GOOGLE_API_KEY", None)                   # Tests never call a real LLM
 os.environ.pop("LLM_MODEL", None)
+os.environ.pop("API_KEY", None)                          # Tests run without the secret key

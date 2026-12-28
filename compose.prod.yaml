@@ -1,0 +1,31 @@
+# Extra settings for a public server, on top of compose.yaml:
+#   docker compose -f compose.yaml -f compose.prod.yaml up --build --detach
+# The secrets come from .env on the server (see .env.example).
+services:
+  db:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set it in .env}   # Refuse to start with the local password
+    restart: unless-stopped                  # Start again after a crash or a reboot
+
+  api:
+    environment:
+      API_KEY: ${API_KEY:?Set it in .env}
+    ports: !reset []                         # Not reachable from outside: only through Caddy
+    restart: unless-stopped
+
+  caddy:                                     # The front door: HTTPS, then passes requests to the API
+    image: caddy:2
+    environment:
+      DOMAIN: ${DOMAIN:?Set it in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data                     # Keep the HTTPS certificate between restarts
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  caddy-data:

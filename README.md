@@ -1,6 +1,6 @@
-# Spatial Monitoring Backend
+# Spatial
 
-[![Tests](https://github.com/hsngiki17/Spatial-monitoring-Backend/actions/workflows/tests.yml/badge.svg)](https://github.com/hsngiki17/Spatial-monitoring-Backend/actions/workflows/tests.yml)
+[![Tests](https://github.com/hsngiki17/Spatial/actions/workflows/tests.yml/badge.svg)](https://github.com/hsngiki17/Spatial/actions/workflows/tests.yml)
 
 A *simplified* backend for *tracking construction progress against the design*, built and tested on a synthetic demo site.
 
@@ -86,6 +86,15 @@ flowchart LR
 ```bash
 docker compose up --build          # API docs: http://127.0.0.1:8001/docs
 ```
+
+**Put it on a public server** (Docker):
+- Copy `.env.example` to `.env`, then fill in `DOMAIN`, `API_KEY` and `POSTGRES_PASSWORD`.
+```bash
+docker compose -f compose.yaml -f compose.prod.yaml up --build --detach
+docker compose exec api python -m scripts.load_demo   # the demo site, sent through the API
+```
+- *Secret key:* every request that changes data or asks the assistant needs the `X-API-Key` header. Reading results is open.
+- *HTTPS:* Caddy gets and renews the certificate by itself. It's the only part reachable from outside, and it refuses uploads over 50 MB.
 
 **Make the demo data, run the tests and checks** (Python 3.14):
 ```bash
