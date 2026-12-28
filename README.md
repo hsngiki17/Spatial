@@ -4,6 +4,8 @@
 
 A *simplified* backend for *tracking construction progress against the design*, built and tested on a synthetic demo site.
 
+**Live demo:** [API page](https://spatial-hassaan.duckdns.org/docs) and [the demo site's progress report](https://spatial-hassaan.duckdns.org/projects/1/summary), running on AWS with Docker and HTTPS. Reading is open; sending data needs a key.
+
 You upload the design once, then add 3D scans and photos as the work goes on.\
 Scans show what has been built and whether it is in the right place.\
 Photos show cracks on the surface.\
