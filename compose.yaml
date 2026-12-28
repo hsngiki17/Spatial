@@ -1,4 +1,4 @@
-# Runs the API and PostgreSQL together on your computer:  docker compose up --build
+# Runs the API, the worker and PostgreSQL together on your computer:  docker compose up --build
 services:
   db:
     image: postgres:17
@@ -26,6 +26,22 @@ services:
     depends_on:
       db:
         condition: service_healthy           # Start the API only once the database is ready
+    healthcheck:                             # "Ready?" check, so the worker starts after the tables exist
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      retries: 20
+
+  worker:                                    # Analyses the scans in the queue, one at a time
+    build: .
+    command: python -m app.worker            # Same image as the API, different program
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:localdev@db:5432/spatial_monitoring
+    volumes:
+      - uploads:/app/uploads                 # The files that the API saved
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped                  # Start again if it crashes
 
 volumes:
   db-data:
