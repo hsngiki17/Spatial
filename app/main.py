@@ -1,6 +1,6 @@
 """Spatial monitoring backend: the API.
 
-Ingest: a project, its design, scans (processed in the background) and photos.
+Ingest: a project, its design, scans (analysed by a separate worker, app/worker.py) and photos.
 Report: one summary per project.
 Ask:    plain-English questions, answered by an agent that calls the reports as tools.
 
@@ -16,7 +16,7 @@ from typing import Annotated
 
 import cv2                                  # Decode uploaded photos
 import numpy as np
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from agent.agent import LLMUnavailable, ask, default_model
@@ -24,7 +24,6 @@ from agent.tools import make_tools
 from app import reports
 from app.database import Base, SessionLocal, engine
 from app.models import Element, Photo, Project, Scan
-from app.processing import process_scan
 from app.schemas import AskIn, DesignIn, ProjectCreate
 from core.cracks import CrackDetector
 
@@ -101,20 +100,19 @@ def upload_design(project_id: int, design: DesignIn, db: Session = Depends(get_d
     return {"project_id": project_id, "elements": len(design.elements)}
 
 
-# --- Scans: saved now, analysed in the background -------------------------------
+# --- Scans: saved now, analysed later by the worker -----------------------------
 
 @app.post("/projects/{project_id}/scans", status_code=202)
-def upload_scan(project_id: int, background: BackgroundTasks,
-                captured_on: Annotated[date, Form()], file: Annotated[UploadFile, File()],
-                db: Session = Depends(get_db)):
-    """Save an uploaded .ply scan and start comparing it with the design in the background."""
+def upload_scan(project_id: int, captured_on: Annotated[date, Form()],
+                file: Annotated[UploadFile, File()], db: Session = Depends(get_db)):
+    """Save an uploaded .ply scan and put it in the queue, to be compared with the design."""
     find_project(db, project_id)
     if db.query(Element).filter(Element.project_id == project_id).count() == 0:
         raise HTTPException(status_code=409, detail="Upload the project's design first")
     if not file.filename.endswith(".ply"):
         raise HTTPException(status_code=400, detail="Only .ply files are accepted")
 
-    scan = Scan(project_id=project_id, captured_on=captured_on, file_path="", state="pending")
+    scan = Scan(project_id=project_id, captured_on=captured_on, file_path="", state="uploading")
     db.add(scan)
     db.commit()
     db.refresh(scan)                                   # Get the new scan's id
@@ -123,15 +121,14 @@ def upload_scan(project_id: int, background: BackgroundTasks,
     with path.open("wb") as out:
         shutil.copyfileobj(file.file, out)             # Save the upload to disk
     scan.file_path = str(path)
+    scan.state = "pending"                             # Only now may a worker take it: the file is complete
     db.commit()
-
-    background.add_task(process_scan, scan.id)         # Runs after this response is sent
     return {"id": scan.id, "state": scan.state}
 
 
 @app.get("/scans/{scan_id}")
 def read_scan(scan_id: int, db: Session = Depends(get_db)):
-    """Return a scan and its processing state: pending, processing, done or failed."""
+    """Return a scan and its state: uploading, pending, processing, done or failed."""
     scan = find_scan(db, scan_id)
     return {"id": scan.id, "project_id": scan.project_id,
             "captured_on": scan.captured_on, "state": scan.state}

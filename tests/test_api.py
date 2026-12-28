@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.worker import work_once
 from scripts.make_site import SCANS, STATUS, make_design, make_scan, save_ply
 
 client = TestClient(app)
@@ -51,7 +52,9 @@ def test_full_flow_matches_truth(tmp_path):
         assert response.status_code == 202
         scan_id = response.json()["id"]
 
-        assert client.get(f"/scans/{scan_id}").json()["state"] == "done"   # TestClient waits for background tasks
+        assert client.get(f"/scans/{scan_id}").json()["state"] == "pending"   # In the queue, nobody has started
+        work_once()                                                           # The worker takes one scan
+        assert client.get(f"/scans/{scan_id}").json()["state"] == "done"
         summary = client.get(f"/projects/{project_id}/summary").json()     # Its elements show the latest scan
         found = {e["code"]: e["status"] for e in summary["elements"]}
         expected = {e["code"]: STATUS.get(plan.get(e["code"]), "not_built") for e in design}
@@ -102,4 +105,5 @@ def test_broken_scan_ends_as_failed():
     client.post(f"/projects/{project_id}/design", json={"elements": make_design()})
     scan = client.post(f"/projects/{project_id}/scans", data={"captured_on": "2026-12-20"},
                        files={"file": ("broken.ply", b"not a ply")}).json()
+    work_once()
     assert client.get(f"/scans/{scan['id']}").json()["state"] == "failed"

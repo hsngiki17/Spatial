@@ -18,6 +18,7 @@ from agent.rag import spec_index
 from agent.tools import make_tools
 from app.database import SessionLocal
 from app.models import Project
+from app.worker import work_once
 from scripts.make_site import SCANS, make_design, make_scan, save_ply
 
 client = TestClient(api.app)
@@ -54,6 +55,7 @@ def project(tmp_path_factory):
         save_ply(path, make_scan(design, plan))
         with path.open("rb") as f:
             client.post(f"/projects/{project_id}/scans", data={"captured_on": date}, files={"file": (path.name, f)})
+        work_once()                                # The worker analyses it
     db = SessionLocal()
     yield db, db.get(Project, project_id)
     db.close()

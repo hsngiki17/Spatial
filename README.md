@@ -44,7 +44,7 @@ flowchart LR
     end
     S --> API
     P --> API
-    API -->|background| G --> DB
+    API -->|queue| W["Worker<br/>app/worker.py"] --> G --> DB
     API --> C --> DB
     DB --> R --> T
     Spec --> T
@@ -57,7 +57,7 @@ flowchart LR
 |---|---|---|
 | \*1 | `POST /projects` | Create a project |
 | \*2 | `POST /projects/{id}/design` | Upload the design: columns, walls and slabs |
-| \*3 | `POST /projects/{id}/scans` | Upload a 3D scan (`.ply`). Returns at once (`202`) and is processed in the background |
+| \*3 | `POST /projects/{id}/scans` | Upload a 3D scan (`.ply`). Returns at once (`202`), and a separate worker analyses it |
 | \*4 | `GET /scans/{id}` | Check whether a scan has finished processing |
 | \*5 | `POST /elements/{id}/photos` | Upload a photo of an element (normal or 360°) and get its crack score |
 | \*6 | `GET /projects/{id}/summary` | Get the progress report: element statuses, progress over time, problems |
@@ -82,7 +82,7 @@ flowchart LR
 
 ## Run
 
-**Start the API and database** (Docker):
+**Start the API, worker and database** (Docker):
 ```bash
 docker compose up --build          # API docs: http://127.0.0.1:8001/docs
 ```
@@ -98,7 +98,7 @@ python -m scripts.test_cracks_outside   # the crack model on outside photos (dow
 python -m scripts.run_evals        # the assistant's 13 test questions (needs GOOGLE_API_KEY)
 ```
 
-*On every push, GitHub Actions runs the tests, then starts the API with PostgreSQL and saves a project in it.*
+*On every push, GitHub Actions runs the tests, then starts everything in Docker and checks that the worker analyses a scan.*
 
 **Try the demo** at http://127.0.0.1:8001/docs, following steps \*1 to \*7:
 - Create a project.
@@ -158,14 +158,17 @@ python -m scripts.run_evals        # the assistant's 13 test questions (needs GO
 
 ***Limitation:*** It misses **1 in 5 cracked tiles** on outside photos, mostly thin cracks, so it's a first filter for an engineer, not a replacement. The 99.9% is optimistic: the dataset's 40,000 tiles come from only **458 photos**, so training and test tiles can come from the same photo. It's still untested on construction-site photos.
 
-**5.** ***What:*** Analyse scans in the background, instead of making the upload wait.\
-***Why:*** Real scans can take minutes, and a waiting request can **time out**. A separate job queue is safer, but it's more to run than a demo needs.\
-***How*** (`app/main.py`, `app/processing.py`):
-- *202 Accepted:* the upload returns a **scan ID** straight away.
-- *FastAPI BackgroundTasks:* runs the analysis **after the reply is sent**.
+**5.** ***What:*** Put scans in a queue for a separate worker, instead of making the upload wait.\
+***Why:*** Real scans can take minutes, and a waiting request can **time out**. A separate program also means a heavy scan **can't slow the API**.\
+***How*** (`app/worker.py`):
+- *202 Accepted:* the upload saves the file and returns a **scan ID** straight away.
+- *The queue is a table:* every scan in state **pending** is a waiting job. PostgreSQL already does this well, so there's no extra service to run.
+- *Several workers:* `FOR UPDATE SKIP LOCKED` locks the scan a worker takes, and the other workers **skip to the next one**.
+- *Crashes:* a scan whose worker stopped is taken again after **5 minutes**. After **3 tries** it's marked failed, so one bad file can't stop the workers forever.
+- *Safe to repeat:* results are saved **all together at the end**, so doing a scan twice gives the same result as once.
 - *Scan state:* pending → processing → **done** or **failed**, checked with `GET /scans/{id}`.
 
-***Limitation:*** If the server restarts mid-scan, that job is lost and has to be uploaded again. Many scans at once would also slow the API, since both share one server.
+***Limitation:*** Workers look for new scans every 2 seconds, and need the same disk as the API. Thousands of jobs per second would need a dedicated queue, like Redis or SQS.
 
 ## Next
 
@@ -176,7 +179,6 @@ python -m scripts.run_evals        # the assistant's 13 test questions (needs GO
 - *Crack model:* test and retrain on **real site photos**, split by photo so the score is honest.
 
 ***To scale:***
-- *More scans at once:* a **job queue** with separate workers, so jobs survive a restart and don't slow the API.
 - *Bigger scans:* process them **in chunks**, instead of loading a whole file into memory.
 - *More elements:* a **spatial index**, so each point is checked against nearby elements only, not all of them.
 - *More files:* **cloud storage** for scans and photos, instead of the server's own disk.
